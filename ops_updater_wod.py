@@ -302,34 +302,58 @@ def update_single_ops_wod(ops_bytes, wod_records, source_label, sheet_name="OPS"
     return out_stream.getvalue(), matched_orders, updated_logs, flagged_logs, file_stats
 
 
-def process_wod_files(wod_bytes, lumos_bytes, mined_bytes, progress_callback=None):
-    """Main entry point for the WOD Tariff tab in Streamlit."""
+def process_wod_files(wod_bytes, lumos_bytes=None, mined_bytes=None, progress_callback=None):
+    """Main entry point for the WOD Tariff tab in Streamlit (supports Lumos OPS, Mined OPS, or both)."""
+    if lumos_bytes is None and mined_bytes is None:
+        raise ValueError("Please upload at least one target file (Lumos OPS or Mined OPS).")
+
     wod_records, total_wod_rows, skipped_rows = read_and_group_wod(wod_bytes)
-    total_steps = len(wod_records) * 2
+    has_lumos = lumos_bytes is not None
+    has_mined = mined_bytes is not None
+    active_files = (1 if has_lumos else 0) + (1 if has_mined else 0)
+    total_steps = len(wod_records) * active_files
+    completed_steps = 0
 
-    def lumos_progress(step, _):
-        if progress_callback and total_steps > 0:
-            progress_callback(step / total_steps, f"Updating Lumos OPS ({step}/{len(wod_records)})...")
+    lumos_out, lumos_matched, lumos_upd, lumos_flg, lumos_stats = None, set(), [], [], None
+    mined_out, mined_matched, mined_upd, mined_flg, mined_stats = None, set(), [], [], None
 
-    def mined_progress(step, _):
-        if progress_callback and total_steps > 0:
-            current = len(wod_records) + step
-            progress_callback(current / total_steps, f"Updating Mined OPS ({step}/{len(wod_records)})...")
+    if has_lumos:
+        def lumos_progress(step, _):
+            if progress_callback and total_steps > 0:
+                progress_callback(step / total_steps, f"Updating Lumos OPS ({step}/{len(wod_records)})...")
 
-    lumos_out, lumos_matched, lumos_upd, lumos_flg, lumos_stats = update_single_ops_wod(
-        lumos_bytes,
-        wod_records,
-        source_label="Lumos OPS",
-        progress_callback=lumos_progress,
-    )
-    mined_out, mined_matched, mined_upd, mined_flg, mined_stats = update_single_ops_wod(
-        mined_bytes,
-        wod_records,
-        source_label="Mined OPS",
-        progress_callback=mined_progress,
-    )
+        lumos_out, lumos_matched, lumos_upd, lumos_flg, lumos_stats = update_single_ops_wod(
+            lumos_bytes,
+            wod_records,
+            source_label="Lumos OPS",
+            progress_callback=lumos_progress,
+        )
+        completed_steps += len(wod_records)
 
-    # Identify orders missing from BOTH Lumos OPS and Mined OPS, and orders found in BOTH
+    if has_mined:
+        def mined_progress(step, _):
+            if progress_callback and total_steps > 0:
+                current = completed_steps + step
+                progress_callback(current / total_steps, f"Updating Mined OPS ({step}/{len(wod_records)})...")
+
+        mined_out, mined_matched, mined_upd, mined_flg, mined_stats = update_single_ops_wod(
+            mined_bytes,
+            wod_records,
+            source_label="Mined OPS",
+            progress_callback=mined_progress,
+        )
+
+    # Determine missing orders based on which OPS file(s) were uploaded
+    if has_lumos and has_mined:
+        missing_reason = "Not found in Lumos OPS or Mined OPS"
+        missing_col_label = "N/A (checked across both)"
+    elif has_lumos:
+        missing_reason = "Not found in Lumos OPS"
+        missing_col_label = "-"
+    else:
+        missing_reason = "Not found in Mined OPS"
+        missing_col_label = "-"
+
     missing_logs = []
     both_files_orders = []
     for rec in wod_records:
@@ -343,40 +367,42 @@ def process_wod_files(wod_bytes, lumos_bytes, mined_bytes, progress_callback=Non
                 "Combined WOD Qty": rec["total_qty"],
                 "WOD Row Count": len(rec["wod_rows"]),
                 "WOD Rows": ", ".join(map(str, rec["wod_rows"])),
-                "Reason": "Not found in Lumos OPS or Mined OPS",
+                "Reason": missing_reason,
             })
-        elif in_lumos and in_mined:
+        elif has_lumos and has_mined and in_lumos and in_mined:
             both_files_orders.append(order_no)
 
     total_wod_qty = format_number(sum(r["total_qty"] for r in wod_records))
 
-    # Keep 'Missing Orders' uniformly string-typed so PyArrow does not warn on mixed str/int
-    summary_table = [
-        {
+    # Build summary stats table dynamically for uploaded workbook(s)
+    summary_table = []
+    if has_lumos:
+        summary_table.append({
             "Target Workbook": "Lumos OPS",
             "Orders Updated": lumos_stats["updated_count"],
             "Total Qty Added": lumos_stats["qty_added"],
             "Duplicate Orders in OPS (Untouched)": lumos_stats["duplicate_count"],
             "Other Flagged Cells": lumos_stats["other_flagged_count"],
-            "Missing Orders": "N/A (checked across both)",
-        },
-        {
+            "Missing Orders": str(len(missing_logs)) if not has_mined else missing_col_label,
+        })
+    if has_mined:
+        summary_table.append({
             "Target Workbook": "Mined OPS",
             "Orders Updated": mined_stats["updated_count"],
             "Total Qty Added": mined_stats["qty_added"],
             "Duplicate Orders in OPS (Untouched)": mined_stats["duplicate_count"],
             "Other Flagged Cells": mined_stats["other_flagged_count"],
-            "Missing Orders": "N/A (checked across both)",
-        },
-        {
+            "Missing Orders": str(len(missing_logs)) if not has_lumos else missing_col_label,
+        })
+    if has_lumos and has_mined:
+        summary_table.append({
             "Target Workbook": "Total / Across Both Files",
             "Orders Updated": lumos_stats["updated_count"] + mined_stats["updated_count"],
             "Total Qty Added": format_number(lumos_stats["qty_added"] + mined_stats["qty_added"]),
             "Duplicate Orders in OPS (Untouched)": lumos_stats["duplicate_count"] + mined_stats["duplicate_count"],
             "Other Flagged Cells": lumos_stats["other_flagged_count"] + mined_stats["other_flagged_count"],
             "Missing Orders": str(len(missing_logs)),
-        },
-    ]
+        })
 
     return {
         "total_wod_rows": total_wod_rows,

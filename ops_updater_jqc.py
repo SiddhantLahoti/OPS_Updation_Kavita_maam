@@ -268,34 +268,46 @@ def update_single_ops(ops_bytes, jqc_records, source_label, concat_header, sheet
     return out_stream.getvalue(), updated_logs, flagged_logs, missing_logs
 
 
-def process_ops_files(jqc_bytes, lumos_bytes, mined_bytes, progress_callback=None):
-    """Main entry point for Streamlit."""
+def process_ops_files(jqc_bytes, lumos_bytes=None, mined_bytes=None, progress_callback=None):
+    """Main entry point for Streamlit (supports Lumos OPS, Mined OPS, or both)."""
+    if lumos_bytes is None and mined_bytes is None:
+        raise ValueError("Please upload at least one target file (Lumos OPS or Mined OPS).")
+
     jqc_records = read_jqc_rows(jqc_bytes)
-    total_steps = len(jqc_records) * 2
+    active_files = (1 if lumos_bytes is not None else 0) + (1 if mined_bytes is not None else 0)
+    total_steps = len(jqc_records) * active_files
+    completed_steps = 0
 
-    def lumos_progress(step, _):
-        if progress_callback and total_steps > 0:
-            progress_callback(step / total_steps, f"Updating Lumos OPS ({step}/{len(jqc_records)})...")
+    lumos_out, lumos_upd, lumos_flg, lumos_mis = None, [], [], []
+    mined_out, mined_upd, mined_flg, mined_mis = None, [], [], []
 
-    def mined_progress(step, _):
-        if progress_callback and total_steps > 0:
-            current = len(jqc_records) + step
-            progress_callback(current / total_steps, f"Updating Mined OPS ({step}/{len(jqc_records)})...")
+    if lumos_bytes is not None:
+        def lumos_progress(step, _):
+            if progress_callback and total_steps > 0:
+                progress_callback(step / total_steps, f"Updating Lumos OPS ({step}/{len(jqc_records)})...")
 
-    lumos_out, lumos_upd, lumos_flg, lumos_mis = update_single_ops(
-        lumos_bytes,
-        jqc_records,
-        source_label="Lumos OPS",
-        concat_header=LUMOS_CONCAT_HEADER,
-        progress_callback=lumos_progress,
-    )
-    mined_out, mined_upd, mined_flg, mined_mis = update_single_ops(
-        mined_bytes,
-        jqc_records,
-        source_label="Mined OPS",
-        concat_header=MINED_CONCAT_HEADER,
-        progress_callback=mined_progress,
-    )
+        lumos_out, lumos_upd, lumos_flg, lumos_mis = update_single_ops(
+            lumos_bytes,
+            jqc_records,
+            source_label="Lumos OPS",
+            concat_header=LUMOS_CONCAT_HEADER,
+            progress_callback=lumos_progress,
+        )
+        completed_steps += len(jqc_records)
+
+    if mined_bytes is not None:
+        def mined_progress(step, _):
+            if progress_callback and total_steps > 0:
+                current = completed_steps + step
+                progress_callback(current / total_steps, f"Updating Mined OPS ({step}/{len(jqc_records)})...")
+
+        mined_out, mined_upd, mined_flg, mined_mis = update_single_ops(
+            mined_bytes,
+            jqc_records,
+            source_label="Mined OPS",
+            concat_header=MINED_CONCAT_HEADER,
+            progress_callback=mined_progress,
+        )
 
     return {
         "total_jqc_rows": len(jqc_records),

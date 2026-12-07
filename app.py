@@ -7,29 +7,29 @@ from ops_updater_wod import process_wod_files
 
 st.set_page_config(page_title="OPS Automation Suite", layout="wide")
 st.title("Lumos & Mined OPS Updater")
-st.caption("Update Lumos OPS and Mined OPS workbooks from JQC or WOD Tariff files.")
+st.caption("Upload JQC or WOD Tariff along with Lumos OPS, Mined OPS, or both.")
 
 main_tab_jqc, main_tab_wod = st.tabs(["📄 JQC CSV", "📦 WOD Tariff"])
 
 
 # ==============================================================================
-# TAB 1: JQC CSV (Existing Workflow)
+# TAB 1: JQC CSV
 # ==============================================================================
 with main_tab_jqc:
     st.subheader("JQC → Lumos & Mined OPS Updater")
-    st.caption("Upload JQC, Lumos OPS, and Mined OPS workbooks to update OFFER, SEGOMA SEALED, and SEGOMA QC DONE.")
+    st.caption("Upload JQC and at least one OPS workbook (Lumos OPS, Mined OPS, or both) to update OFFER, SEGOMA SEALED, and SEGOMA QC DONE.")
 
     col1, col2, col3 = st.columns(3)
     with col1:
-        jqc_file = st.file_uploader("File A: JQC Excel (.xlsx)", type=["xlsx"], key="jqc_file")
+        jqc_file = st.file_uploader("File A: JQC Excel (.xlsx) *", type=["xlsx"], key="jqc_file")
     with col2:
-        lumos_jqc_file = st.file_uploader("File B: Lumos OPS (.xlsx)", type=["xlsx"], key="lumos_jqc_file")
+        lumos_jqc_file = st.file_uploader("File B: Lumos OPS (.xlsx) (Optional)", type=["xlsx"], key="lumos_jqc_file")
     with col3:
-        mined_jqc_file = st.file_uploader("File C: Mined OPS (.xlsx)", type=["xlsx"], key="mined_jqc_file")
+        mined_jqc_file = st.file_uploader("File C: Mined OPS (.xlsx) (Optional)", type=["xlsx"], key="mined_jqc_file")
 
-    all_jqc_uploaded = jqc_file is not None and lumos_jqc_file is not None and mined_jqc_file is not None
+    jqc_ready = jqc_file is not None and (lumos_jqc_file is not None or mined_jqc_file is not None)
 
-    if st.button("Process & Update OPS Files (JQC)", type="primary", disabled=not all_jqc_uploaded, key="btn_jqc"):
+    if st.button("Process & Update OPS Files (JQC)", type="primary", disabled=not jqc_ready, key="btn_jqc"):
         progress_bar = st.progress(0.0)
         status_text = st.empty()
 
@@ -40,21 +40,23 @@ with main_tab_jqc:
         try:
             results = process_ops_files(
                 jqc_bytes=jqc_file.getvalue(),
-                lumos_bytes=lumos_jqc_file.getvalue(),
-                mined_bytes=mined_jqc_file.getvalue(),
+                lumos_bytes=lumos_jqc_file.getvalue() if lumos_jqc_file else None,
+                mined_bytes=mined_jqc_file.getvalue() if mined_jqc_file else None,
                 progress_callback=update_progress_jqc,
             )
             progress_bar.progress(1.0)
             status_text.success("JQC processing complete!")
 
             st.session_state["ops_results"] = results
-            st.session_state["lumos_name"] = f"Updated_{lumos_jqc_file.name}"
-            st.session_state["mined_name"] = f"Updated_{mined_jqc_file.name}"
+            st.session_state["lumos_name"] = f"Updated_{lumos_jqc_file.name}" if lumos_jqc_file else None
+            st.session_state["mined_name"] = f"Updated_{mined_jqc_file.name}" if mined_jqc_file else None
         except Exception as exc:
             st.error(f"Error while processing JQC files: {exc}")
 
     if "ops_results" in st.session_state:
         res = st.session_state["ops_results"]
+        has_lumos = res["lumos_bytes"] is not None
+        has_mined = res["mined_bytes"] is not None
 
         updated_df = pd.DataFrame(res["updated"])
         flagged_df = pd.DataFrame(res["flagged"])
@@ -69,49 +71,42 @@ with main_tab_jqc:
         m4.metric("Missing SKU + PO", len(missing_df))
 
         st.subheader("Download Updated Files")
-        d1, d2, d3 = st.columns(3)
-        with d1:
-            st.download_button(
-                label="⬇️ Download Updated Lumos OPS",
-                data=res["lumos_bytes"],
-                file_name=st.session_state["lumos_name"],
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                width="stretch",
-                key="dl_jqc_lumos",
-            )
-        with d2:
-            st.download_button(
-                label="⬇️ Download Updated Mined OPS",
-                data=res["mined_bytes"],
-                file_name=st.session_state["mined_name"],
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                width="stretch",
-                key="dl_jqc_mined",
-            )
-        with d3:
-            audit_buffer = BytesIO()
-            with pd.ExcelWriter(audit_buffer, engine="openpyxl") as writer:
-                updated_df.to_excel(writer, sheet_name="Updated", index=False)
-                flagged_df.to_excel(writer, sheet_name="Flagged", index=False)
-                missing_df.to_excel(writer, sheet_name="Missing", index=False)
-            audit_buffer.seek(0)
+        dl_items = []
+        if has_lumos:
+            dl_items.append(("⬇️ Download Updated Lumos OPS", res["lumos_bytes"], st.session_state["lumos_name"], "dl_jqc_lumos"))
+        if has_mined:
+            dl_items.append(("⬇️ Download Updated Mined OPS", res["mined_bytes"], st.session_state["mined_name"], "dl_jqc_mined"))
 
-            st.download_button(
-                label="⬇️ Download Audit Report (.xlsx)",
-                data=audit_buffer.getvalue(),
-                file_name="JQC_OPS_Audit_Report.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                width="stretch",
-                key="dl_jqc_audit",
-            )
+        audit_buffer = BytesIO()
+        with pd.ExcelWriter(audit_buffer, engine="openpyxl") as writer:
+            updated_df.to_excel(writer, sheet_name="Updated", index=False)
+            flagged_df.to_excel(writer, sheet_name="Flagged", index=False)
+            missing_df.to_excel(writer, sheet_name="Missing", index=False)
+        audit_buffer.seek(0)
+        dl_items.append(("⬇️ Download Audit Report (.xlsx)", audit_buffer.getvalue(), "JQC_OPS_Audit_Report.xlsx", "dl_jqc_audit"))
+
+        dl_cols = st.columns(len(dl_items))
+        for col, (label, data, fname, btn_key) in zip(dl_cols, dl_items):
+            with col:
+                st.download_button(
+                    label=label,
+                    data=data,
+                    file_name=fname,
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    width="stretch",
+                    key=btn_key,
+                )
 
         st.subheader("Detailed Processing Report")
-        file_filter = st.radio(
-            "Filter tables by OPS file:",
-            options=["All", "Lumos OPS", "Mined OPS"],
-            horizontal=True,
-            key="filter_jqc",
-        )
+        if has_lumos and has_mined:
+            file_filter = st.radio(
+                "Filter tables by OPS file:",
+                options=["All", "Lumos OPS", "Mined OPS"],
+                horizontal=True,
+                key="filter_jqc",
+            )
+        else:
+            file_filter = "All"
 
         def filter_jqc_df(df):
             if df.empty or file_filter == "All":
@@ -147,26 +142,26 @@ with main_tab_jqc:
 
 
 # ==============================================================================
-# TAB 2: WOD TARIFF (New Workflow)
+# TAB 2: WOD TARIFF
 # ==============================================================================
 with main_tab_wod:
     st.subheader("WOD Tariff → Lumos & Mined OPS Updater")
     st.caption(
-        "Combines 'Casting Return Invoice Qty' by 'LCM Order NO' and adds the total to the "
-        "'Received' column in Lumos OPS and Mined OPS (matching 'Commercial order#')."
+        "Upload WOD Tariff and at least one OPS workbook (Lumos OPS, Mined OPS, or both). "
+        "Combines 'Casting Return Invoice Qty' by 'LCM Order NO' and adds the total to 'Received'."
     )
 
     w_col1, w_col2, w_col3 = st.columns(3)
     with w_col1:
-        wod_file = st.file_uploader("File A: WOD Tariff (.xlsx)", type=["xlsx"], key="wod_file")
+        wod_file = st.file_uploader("File A: WOD Tariff (.xlsx) *", type=["xlsx"], key="wod_file")
     with w_col2:
-        lumos_wod_file = st.file_uploader("File B: Lumos OPS (.xlsx)", type=["xlsx"], key="lumos_wod_file")
+        lumos_wod_file = st.file_uploader("File B: Lumos OPS (.xlsx) (Optional)", type=["xlsx"], key="lumos_wod_file")
     with w_col3:
-        mined_wod_file = st.file_uploader("File C: Mined OPS (.xlsx)", type=["xlsx"], key="mined_wod_file")
+        mined_wod_file = st.file_uploader("File C: Mined OPS (.xlsx) (Optional)", type=["xlsx"], key="mined_wod_file")
 
-    all_wod_uploaded = wod_file is not None and lumos_wod_file is not None and mined_wod_file is not None
+    wod_ready = wod_file is not None and (lumos_wod_file is not None or mined_wod_file is not None)
 
-    if st.button("Process & Update OPS Files (WOD Tariff)", type="primary", disabled=not all_wod_uploaded, key="btn_wod"):
+    if st.button("Process & Update OPS Files (WOD Tariff)", type="primary", disabled=not wod_ready, key="btn_wod"):
         progress_bar = st.progress(0.0)
         status_text = st.empty()
 
@@ -177,21 +172,23 @@ with main_tab_wod:
         try:
             wod_results = process_wod_files(
                 wod_bytes=wod_file.getvalue(),
-                lumos_bytes=lumos_wod_file.getvalue(),
-                mined_bytes=mined_wod_file.getvalue(),
+                lumos_bytes=lumos_wod_file.getvalue() if lumos_wod_file else None,
+                mined_bytes=mined_wod_file.getvalue() if mined_wod_file else None,
                 progress_callback=update_progress_wod,
             )
             progress_bar.progress(1.0)
             status_text.success("WOD Tariff processing complete!")
 
             st.session_state["wod_results"] = wod_results
-            st.session_state["wod_lumos_name"] = f"Updated_{lumos_wod_file.name}"
-            st.session_state["wod_mined_name"] = f"Updated_{mined_wod_file.name}"
+            st.session_state["wod_lumos_name"] = f"Updated_{lumos_wod_file.name}" if lumos_wod_file else None
+            st.session_state["wod_mined_name"] = f"Updated_{mined_wod_file.name}" if mined_wod_file else None
         except Exception as exc:
             st.error(f"Error while processing WOD Tariff files: {exc}")
 
     if "wod_results" in st.session_state:
         wres = st.session_state["wod_results"]
+        w_has_lumos = wres["lumos_bytes"] is not None
+        w_has_mined = wres["mined_bytes"] is not None
 
         summary_df = pd.DataFrame(wres["summary_table"])
         wod_updated_df = pd.DataFrame(wres["updated"])
@@ -200,13 +197,12 @@ with main_tab_wod:
 
         st.divider()
 
-        # --- KPI Metrics ---
         wm1, wm2, wm3, wm4, wm5 = st.columns(5)
         wm1.metric("WOD Data Rows", wres["total_wod_rows"])
         wm2.metric("Unique LCM Orders (>0 Qty)", wres["unique_orders_count"])
         wm3.metric("OPS Orders Updated", len(wod_updated_df))
         wm4.metric("Duplicates / Flagged", len(wod_flagged_df))
-        wm5.metric("Missing Across Both OPS", len(wod_missing_df))
+        wm5.metric("Missing Orders", len(wod_missing_df))
 
         if wres["both_files_orders"]:
             st.info(
@@ -215,66 +211,62 @@ with main_tab_wod:
                 + ("..." if len(wres["both_files_orders"]) > 10 else "")
             )
 
-        # --- Summary Stats Table (Shown BEFORE Downloads) ---
         st.subheader("📊 Processing Summary & Reconciliation Stats")
         st.dataframe(summary_df, width="stretch", hide_index=True)
 
-        # --- Download Buttons ---
         st.subheader("Download Updated Files")
-        wd1, wd2, wd3 = st.columns(3)
-        with wd1:
-            st.download_button(
-                label="⬇️ Download Updated Lumos OPS",
-                data=wres["lumos_bytes"],
-                file_name=st.session_state["wod_lumos_name"],
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                width="stretch",
-                key="dl_wod_lumos",
-            )
-        with wd2:
-            st.download_button(
-                label="⬇️ Download Updated Mined OPS",
-                data=wres["mined_bytes"],
-                file_name=st.session_state["wod_mined_name"],
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                width="stretch",
-                key="dl_wod_mined",
-            )
-        with wd3:
-            wod_audit_buffer = BytesIO()
-            with pd.ExcelWriter(wod_audit_buffer, engine="openpyxl") as writer:
-                summary_df.to_excel(writer, sheet_name="Summary Stats", index=False)
-                wod_updated_df.to_excel(writer, sheet_name="Updated", index=False)
-                wod_missing_df.to_excel(writer, sheet_name="Missing Orders", index=False)
-                wod_flagged_df.to_excel(writer, sheet_name="Duplicates & Flagged", index=False)
-            wod_audit_buffer.seek(0)
+        w_dl_items = []
+        if w_has_lumos:
+            w_dl_items.append(("⬇️ Download Updated Lumos OPS", wres["lumos_bytes"], st.session_state["wod_lumos_name"], "dl_wod_lumos"))
+        if w_has_mined:
+            w_dl_items.append(("⬇️ Download Updated Mined OPS", wres["mined_bytes"], st.session_state["wod_mined_name"], "dl_wod_mined"))
 
-            st.download_button(
-                label="⬇️ Download WOD Audit Report (.xlsx)",
-                data=wod_audit_buffer.getvalue(),
-                file_name="WOD_OPS_Audit_Report.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                width="stretch",
-                key="dl_wod_audit",
-            )
+        wod_audit_buffer = BytesIO()
+        with pd.ExcelWriter(wod_audit_buffer, engine="openpyxl") as writer:
+            summary_df.to_excel(writer, sheet_name="Summary Stats", index=False)
+            wod_updated_df.to_excel(writer, sheet_name="Updated", index=False)
+            wod_missing_df.to_excel(writer, sheet_name="Missing Orders", index=False)
+            wod_flagged_df.to_excel(writer, sheet_name="Duplicates & Flagged", index=False)
+        wod_audit_buffer.seek(0)
+        w_dl_items.append(("⬇️ Download WOD Audit Report (.xlsx)", wod_audit_buffer.getvalue(), "WOD_OPS_Audit_Report.xlsx", "dl_wod_audit"))
 
-        # --- Detailed Audit Tabs ---
+        w_dl_cols = st.columns(len(w_dl_items))
+        for col, (label, data, fname, btn_key) in zip(w_dl_cols, w_dl_items):
+            with col:
+                st.download_button(
+                    label=label,
+                    data=data,
+                    file_name=fname,
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    width="stretch",
+                    key=btn_key,
+                )
+
         st.subheader("Detailed Reconciliation Report")
-        wod_file_filter = st.radio(
-            "Filter OPS-specific tables by file:",
-            options=["All", "Lumos OPS", "Mined OPS"],
-            horizontal=True,
-            key="filter_wod",
-        )
+        if w_has_lumos and w_has_mined:
+            wod_file_filter = st.radio(
+                "Filter OPS-specific tables by file:",
+                options=["All", "Lumos OPS", "Mined OPS"],
+                horizontal=True,
+                key="filter_wod",
+            )
+        else:
+            wod_file_filter = "All"
 
         def filter_wod_df(df):
             if df.empty or wod_file_filter == "All" or "File" not in df.columns:
                 return df
             return df[df["File"] == wod_file_filter]
 
+        missing_tab_label = (
+            f"❌ Missing Across Both OPS ({len(wod_missing_df)})"
+            if (w_has_lumos and w_has_mined)
+            else f"❌ Missing Orders ({len(wod_missing_df)})"
+        )
+
         wtab_upd, wtab_mis, wtab_flg = st.tabs([
             f"✅ Updated Orders ({len(filter_wod_df(wod_updated_df))})",
-            f"❌ Missing Across Both OPS ({len(wod_missing_df)})",
+            missing_tab_label,
             f"⚠️ Duplicates & Flagged ({len(filter_wod_df(wod_flagged_df))})",
         ])
 
@@ -287,7 +279,7 @@ with main_tab_wod:
 
         with wtab_mis:
             if wod_missing_df.empty:
-                st.success("All WOD Tariff LCM Orders were found in Lumos OPS or Mined OPS!")
+                st.success("All WOD Tariff LCM Orders were found!")
             else:
                 st.dataframe(wod_missing_df, width="stretch", hide_index=True)
 
